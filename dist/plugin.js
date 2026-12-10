@@ -50,6 +50,39 @@ function readableName(name) {
 function named(file, name) {
   return file.chunks.filter((c) => c.name === name);
 }
+var UNIT_ENTRIES = { count: 228, columns: [4, 2, 1, 2, 2, 2, 2] };
+var UPGRADE_WIDTHS = [2, 2, 2, 2, 2, 2];
+var TECH_WIDTHS = [2, 2, 2, 2];
+var ENTRY_LAYOUTS = {
+  "UNIS": UNIT_ENTRIES,
+  "UNIx": UNIT_ENTRIES,
+  "UPGS": { count: 46, columns: UPGRADE_WIDTHS },
+  "UPGx": { count: 61, pad: 1, columns: UPGRADE_WIDTHS },
+  "TECS": { count: 24, columns: TECH_WIDTHS },
+  "TECx": { count: 44, columns: TECH_WIDTHS }
+};
+function layEntries(parts, layout) {
+  const out = parts[0].data.slice();
+  const { count, pad = 0, columns } = layout;
+  const tail = count + pad + columns.reduce((n, w) => n + w * count, 0);
+  for (const part of parts.slice(1)) {
+    const d = part.data;
+    if (d.length !== out.length) continue;
+    let any = false;
+    for (let i = 0; i < count; i++) {
+      if (d[i] !== 0) continue;
+      any = true;
+      out[i] = 0;
+      let at = count + pad;
+      for (const width of columns) {
+        out.set(d.subarray(at + i * width, at + (i + 1) * width), at + i * width);
+        at += width * count;
+      }
+    }
+    if (any) out.set(d.subarray(tail), tail);
+  }
+  return out;
+}
 function combine(parts, mode, size, minimum = 0) {
   if (mode === "last" || mode === "first") parts = parts.filter((p) => p.data.length >= minimum);
   if (parts.length === 0) return null;
@@ -58,6 +91,10 @@ function combine(parts, mode, size, minimum = 0) {
       return parts[0].data.slice();
     case "last":
       return parts[parts.length - 1].data.slice();
+    case "entries": {
+      const layout = ENTRY_LAYOUTS[parts[0].name];
+      return parts.length === 1 || !layout ? parts[parts.length - 1].data.slice() : layEntries(parts, layout);
+    }
     case "append": {
       const out = new Uint8Array(parts.reduce((n, p) => n + p.data.length, 0));
       let pos = 0;
