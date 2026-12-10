@@ -87,17 +87,65 @@ export function named(file: ChunkFile, name: string): Chunk[] {
   return file.chunks.filter((c) => c.name === name);
 }
 
-export type CombineMode = "overlay" | "append" | "last" | "first";
+export type CombineMode = "overlay" | "append" | "last" | "first" | "entries";
 
 /**
- * The bytes the game acts on for a repeated section: `overlay` copies each occurrence
- * over the front of a zeroed fixed buffer in file order, `append` keeps every record,
- * `last` / `first` take one occurrence. Null when the name is absent.
+ * How a settings table is laid out: a use-default byte per entry, `pad` unused bytes, one
+ * column per entry of each width in `columns`, then a tail (UNIS / UNIx's weapon columns)
+ * that belongs to no single entry. These are the game's formats, so they are fixed here
+ * rather than read from the editor, which does not hand them out.
  */
+interface EntryLayout { count: number; pad?: number; columns: readonly number[] }
+const UNIT_ENTRIES: EntryLayout = { count: 228, columns: [4, 2, 1, 2, 2, 2, 2] };
+const UPGRADE_WIDTHS = [2, 2, 2, 2, 2, 2];
+const TECH_WIDTHS = [2, 2, 2, 2];
+const ENTRY_LAYOUTS: Record<string, EntryLayout> = {
+  "UNIS": UNIT_ENTRIES,
+  "UNIx": UNIT_ENTRIES,
+  "UPGS": { count: 46, columns: UPGRADE_WIDTHS },
+  "UPGx": { count: 61, pad: 1, columns: UPGRADE_WIDTHS },
+  "TECS": { count: 24, columns: TECH_WIDTHS },
+  "TECx": { count: 44, columns: TECH_WIDTHS },
+};
+
 /**
- * The bytes the game acts on for the chunks of one name. For "last" and "first", a chunk
- * shorter than `minimum` is passed over — the game neither counts it nor lets it replace an
- * earlier one (a protected map's 1-byte `STR ` after the real table).
+ * Lay the later copies of a settings table over the first, entry by entry, as the game
+ * applies them: a copy changes only the entries whose use-default byte is 0. Copies not of
+ * the first's length are passed over (the game refuses the map for them). The tail is taken
+ * whole from the last copy that customises any entry.
+ */
+function layEntries(parts: Chunk[], layout: EntryLayout): Uint8Array {
+  const out = parts[0].data.slice();
+  const { count, pad = 0, columns } = layout;
+  const tail = count + pad + columns.reduce((n, w) => n + w * count, 0);
+  for (const part of parts.slice(1)) {
+    const d = part.data;
+    if (d.length !== out.length) continue;
+    let any = false;
+    for (let i = 0; i < count; i++) {
+      if (d[i] !== 0) continue;
+      any = true;
+      out[i] = 0;
+      let at = count + pad;
+      for (const width of columns) {
+        out.set(d.subarray(at + i * width, at + (i + 1) * width), at + i * width);
+        at += width * count;
+      }
+    }
+    if (any) out.set(d.subarray(tail), tail);
+  }
+  return out;
+}
+
+/**
+ * The bytes the game acts on for the chunks of one name: `overlay` copies each occurrence
+ * over the front of a zeroed fixed buffer in file order, `append` keeps every record,
+ * `last` / `first` take one occurrence, `entries` lays a settings table's copies over the
+ * first entry by entry. Null when the name is absent.
+ *
+ * For "last" and "first", a chunk shorter than `minimum` is passed over — the game neither
+ * counts it nor lets it replace an earlier one (a protected map's 1-byte `STR ` after the
+ * real table).
  */
 export function combine(parts: Chunk[], mode: CombineMode, size?: number | null, minimum = 0): Uint8Array | null {
   if (mode === "last" || mode === "first") parts = parts.filter((p) => p.data.length >= minimum);
@@ -105,6 +153,10 @@ export function combine(parts: Chunk[], mode: CombineMode, size?: number | null,
   switch (mode) {
     case "first": return parts[0].data.slice();
     case "last": return parts[parts.length - 1].data.slice();
+    case "entries": {
+      const layout = ENTRY_LAYOUTS[parts[0].name];
+      return parts.length === 1 || !layout ? parts[parts.length - 1].data.slice() : layEntries(parts, layout);
+    }
     case "append": {
       const out = new Uint8Array(parts.reduce((n, p) => n + p.data.length, 0));
       let pos = 0;
